@@ -48,9 +48,32 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    private var lastRediscover = 0L
+
     init {
         val saved = _host.value
         if (saved != null) tv.connect(saved) else search()
+        viewModelScope.launch {
+            tv.state.collect { state ->
+                if (state is TvState.Offline && !tv.turnedOff && !_waking.value) rediscover()
+            }
+        }
+    }
+
+    private suspend fun rediscover(): Boolean {
+        val old = _host.value ?: return false
+        val now = System.currentTimeMillis()
+        if (now - lastRediscover < 15000) return false
+        lastRediscover = now
+        val list = TvDiscovery.search(getApplication<Application>())
+        if (list.isEmpty() || list.any { it.host == old }) return false
+        val savedName = store.name(old)?.takeIf { it != "TV LG" }
+        val candidate = if (savedName != null) list.firstOrNull { it.name == savedName } else list.singleOrNull()
+        val match = candidate ?: return false
+        store.migrate(old, match.host)
+        choose(match)
+        _messages.tryEmit("A TV mudou de endereço. Reconectei no novo IP")
+        return true
     }
 
     fun search() {
@@ -117,19 +140,20 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _waking.value = true
             withContext(Dispatchers.IO) { WakeOnLan.send(macs, target) }
-            repeat(8) {
+            repeat(16) { round ->
                 delay(2500)
-                when (tv.state.value) {
-                    TvState.Connected -> {
-                        _waking.value = false
-                        return@launch
-                    }
-                    TvState.Connecting, TvState.Pairing -> Unit
-                    else -> {
-                        withContext(Dispatchers.IO) { WakeOnLan.send(macs, target) }
-                        tv.connect(target)
-                    }
+                val state = tv.state.value
+                if (state == TvState.Connected) {
+                    _waking.value = false
+                    return@launch
                 }
+                if (state == TvState.Pairing) return@repeat
+                if (round >= 2 && rediscover()) return@repeat
+                val current = _host.value ?: return@launch
+                if (round % 4 == 3 || (state != TvState.Connecting)) {
+                    withContext(Dispatchers.IO) { WakeOnLan.send(macs, current) }
+                }
+                if (state != TvState.Connecting) tv.connect(current)
             }
             _waking.value = false
             if (tv.state.value != TvState.Connected) {

@@ -27,6 +27,17 @@ class TvStore(context: Context) {
 
     fun saveMacs(host: String, macs: List<String>) = prefs.edit { putString("mac_$host", macs.joinToString(",")) }
 
+    fun migrate(from: String, to: String) {
+        val key = clientKey(from)
+        val macs = macs(from)
+        val name = name(from)
+        prefs.edit {
+            if (key != null) putString("key_$to", key)
+            if (macs.isNotEmpty()) putString("mac_$to", macs.joinToString(","))
+            if (name != null) putString("name_$to", name)
+        }
+    }
+
     fun pinnedFingerprint(host: String): String? = prefs.getString("cert_$host", null)
 
     fun savePinnedFingerprint(host: String, fingerprint: String) = prefs.edit { putString("cert_$host", fingerprint) }

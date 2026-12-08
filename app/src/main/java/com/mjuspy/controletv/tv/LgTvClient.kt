@@ -65,6 +65,7 @@ class LgTvClient(
     private var setupJob: Job? = null
     private var reconnectJob: Job? = null
     @Volatile private var currentHost: String? = null
+    val turnedOff: Boolean get() = turningOff
     @Volatile private var attempts = 0
 
     fun connect(host: String) {
