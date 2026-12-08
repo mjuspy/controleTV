@@ -3,6 +3,7 @@ package com.mjuspy.controletv.tv
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,16 +63,42 @@ class LgTvClient(
     private val ids = AtomicInteger(1)
     private val pointerLock = Mutex()
     private var setupJob: Job? = null
+    private var reconnectJob: Job? = null
+    @Volatile private var currentHost: String? = null
+    @Volatile private var attempts = 0
 
     fun connect(host: String) {
         close()
+        currentHost = host
         turningOff = false
+        attempts = 0
+        startConnection(host)
+    }
+
+    private fun startConnection(host: String) {
         http = buildHttp(host)
         _state.value = TvState.Connecting
         open(host, secure = true)
     }
 
+    private fun scheduleReconnect(host: String, reason: String) {
+        if (attempts >= MAX_ATTEMPTS) {
+            attempts = 0
+            _state.value = TvState.Offline(reason)
+            return
+        }
+        attempts++
+        _state.value = TvState.Connecting
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(minOf(1000L * attempts, 4000L))
+            if (currentHost == host && !turningOff) startConnection(host)
+        }
+    }
+
     fun close() {
+        currentHost = null
+        reconnectJob?.cancel()
         setupJob?.cancel()
         socket?.let {
             socket = null
@@ -90,6 +117,7 @@ class LgTvClient(
             .hostnameVerifier { _, _ -> true }
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(25, TimeUnit.SECONDS)
             .build()
     }
 
@@ -111,7 +139,8 @@ class LgTvClient(
                 if (secure && _state.value == TvState.Connecting) {
                     open(host, secure = false)
                 } else {
-                    lost("TV desligada ou fora da rede")
+                    val cause = t.message?.take(80)?.let { " ($it)" }.orEmpty()
+                    lost("TV desligada ou fora da rede$cause")
                 }
             }
 
@@ -131,7 +160,12 @@ class LgTvClient(
         closePointer()
         failPending()
         listeners.clear()
-        _state.value = TvState.Offline(if (turningOff) "TV desligada" else reason)
+        val host = currentHost
+        if (turningOff || host == null || store.clientKey(host) == null) {
+            _state.value = TvState.Offline(if (turningOff) "TV desligada" else reason)
+        } else {
+            scheduleReconnect(host, reason)
+        }
     }
 
     private fun failPending() {
@@ -156,6 +190,7 @@ class LgTvClient(
                 "response" -> if (payload.optString("pairingType") == "PROMPT") _state.value = TvState.Pairing
                 "registered" -> {
                     payload.optString("client-key").takeIf { it.isNotEmpty() }?.let { store.saveClientKey(host, it) }
+                    attempts = 0
                     _state.value = TvState.Connected
                     setupJob = scope.launch { afterConnect(host) }
                 }
@@ -345,5 +380,6 @@ class LgTvClient(
 
     private companion object {
         const val REGISTER_ID = "register_0"
+        const val MAX_ATTEMPTS = 12
     }
 }
