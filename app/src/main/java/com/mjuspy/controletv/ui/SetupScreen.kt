@@ -24,6 +24,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,11 +45,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mjuspy.controletv.RemoteViewModel
+import com.mjuspy.controletv.tv.Brand
 
 @Composable
 fun SetupScreen(vm: RemoteViewModel) {
     val found by vm.found.collectAsStateWithLifecycle()
     val searching by vm.searching.collectAsStateWithLifecycle()
+    val brand by vm.brand.collectAsStateWithLifecycle()
+    val saved = vm.savedTv(brand)
     var ip by rememberSaveable { mutableStateOf("") }
 
     Column(
@@ -60,11 +64,42 @@ fun SetupScreen(vm: RemoteViewModel) {
     ) {
         Icon(Icons.Filled.Tv, contentDescription = null, tint = Palette.accent, modifier = Modifier.size(44.dp))
         Text("Encontrar a TV", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Brand.entries.forEach { option ->
+                FilterChip(
+                    selected = brand == option,
+                    onClick = { vm.selectBrand(option) },
+                    label = { Text(option.label) },
+                )
+            }
+        }
         Text(
-            "Deixe a TV ligada e o celular no mesmo Wi-Fi que ela.",
+            if (brand == Brand.Google) {
+                "Deixe a Google TV ligada e o celular no mesmo Wi-Fi que ela. Na primeira vez vai aparecer um código na tela da TV."
+            } else {
+                "Deixe a TV ligada e o celular no mesmo Wi-Fi que ela."
+            },
             color = Palette.muted,
             style = MaterialTheme.typography.bodyLarge,
         )
+
+        if (saved != null && found.none { it.host == saved.host }) {
+            Card(
+                onClick = { vm.choose(saved) },
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = Palette.key),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Tv, contentDescription = null, tint = Palette.accent)
+                    Spacer(Modifier.width(16.dp))
+                    Column {
+                        Text("Usar a última TV: ${saved.name}", fontWeight = FontWeight.SemiBold)
+                        Text(saved.host, color = Palette.muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
 
         Spacer(Modifier.height(4.dp))
 
@@ -108,7 +143,11 @@ fun SetupScreen(vm: RemoteViewModel) {
 
         Text("Ou digite o IP da TV", fontWeight = FontWeight.SemiBold)
         Text(
-            "Na TV: Configurações > Geral > Rede > Wi-Fi > Configurações avançadas.",
+            if (brand == Brand.Google) {
+                "Na TV: Configurações > Rede e Internet > toque na rede Wi-Fi conectada."
+            } else {
+                "Na TV: Configurações > Geral > Rede > Wi-Fi > Configurações avançadas."
+            },
             color = Palette.muted,
             style = MaterialTheme.typography.bodySmall,
         )

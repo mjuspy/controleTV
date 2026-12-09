@@ -3,12 +3,16 @@ package com.mjuspy.controletv
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.mjuspy.controletv.tv.Brand
 import com.mjuspy.controletv.tv.FoundTv
 import com.mjuspy.controletv.tv.LgTvClient
 import com.mjuspy.controletv.tv.TvDiscovery
+import com.mjuspy.controletv.tv.TvRemote
 import com.mjuspy.controletv.tv.TvState
 import com.mjuspy.controletv.tv.TvStore
 import com.mjuspy.controletv.tv.WakeOnLan
+import com.mjuspy.controletv.tv.google.GoogleTvClient
+import com.mjuspy.controletv.tv.google.GoogleTvDiscovery
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -24,16 +28,25 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = TvStore(app)
 
-    val tv = LgTvClient(
+    private val lg = LgTvClient(
         store = store,
         scope = viewModelScope,
         pairingPayload = app.resources.openRawResource(R.raw.pairing).bufferedReader().use { it.readText() },
     )
 
-    private val _host = MutableStateFlow(store.lastHost())
+    private val google = GoogleTvClient(store = store, scope = viewModelScope)
+
+    private val _brand = MutableStateFlow(store.brand())
+    val brand: StateFlow<Brand> = _brand.asStateFlow()
+
+    val tv: TvRemote get() = if (_brand.value == Brand.Google) google else lg
+
+    private val _host = MutableStateFlow(store.lastHost(_brand.value))
     val host: StateFlow<String?> = _host.asStateFlow()
 
-    private val _tvName = MutableStateFlow(store.lastHost()?.let { store.name(it) } ?: "TV LG")
+    private val _tvName = MutableStateFlow(
+        store.lastHost(_brand.value)?.let { store.name(it) } ?: _brand.value.defaultName,
+    )
     val tvName: StateFlow<String> = _tvName.asStateFlow()
 
     private val _found = MutableStateFlow<List<FoundTv>>(emptyList())
@@ -53,11 +66,21 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     init {
         val saved = _host.value
         if (saved != null) tv.connect(saved) else search()
+        watch(lg)
+        watch(google)
+    }
+
+    private fun watch(client: TvRemote) {
         viewModelScope.launch {
-            tv.state.collect { state ->
-                if (state is TvState.Offline && !tv.turnedOff && !_waking.value) rediscover()
+            client.state.collect { state ->
+                if (client === tv && state is TvState.Offline && !client.turnedOff && !_waking.value) rediscover()
             }
         }
+    }
+
+    private suspend fun discover(brand: Brand): List<FoundTv> = when (brand) {
+        Brand.Lg -> TvDiscovery.search(getApplication<Application>())
+        Brand.Google -> GoogleTvDiscovery.search(getApplication<Application>())
     }
 
     private suspend fun rediscover(): Boolean {
@@ -65,9 +88,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         if (now - lastRediscover < 15000) return false
         lastRediscover = now
-        val list = TvDiscovery.search(getApplication<Application>())
+        val list = discover(_brand.value)
         if (list.isEmpty() || list.any { it.host == old }) return false
-        val savedName = store.name(old)?.takeIf { it != "TV LG" }
+        val savedName = store.name(old)?.takeIf { it != _brand.value.defaultName }
         val candidate = if (savedName != null) list.firstOrNull { it.name == savedName } else list.singleOrNull()
         val match = candidate ?: return false
         store.migrate(old, match.host)
@@ -80,13 +103,33 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         if (_searching.value) return
         viewModelScope.launch {
             _searching.value = true
-            _found.value = TvDiscovery.search(getApplication<Application>())
+            _found.value = discover(_brand.value)
             _searching.value = false
         }
     }
 
+    fun savedTv(brand: Brand): FoundTv? {
+        val saved = store.lastHost(brand) ?: return null
+        return FoundTv(saved, store.name(saved) ?: brand.defaultName)
+    }
+
+    fun selectBrand(brand: Brand) {
+        if (_brand.value == brand) return
+        lg.close()
+        google.close()
+        store.setBrand(brand)
+        _brand.value = brand
+        _host.value = null
+        _found.value = emptyList()
+        search()
+    }
+
+    fun submitCode(code: String) = google.submitCode(code)
+
     fun choose(found: FoundTv) {
-        store.setLastHost(found.host)
+        val brand = _brand.value
+        store.setBrand(brand)
+        store.setLastHost(brand, found.host)
         store.saveName(found.host, found.name)
         _tvName.value = found.name
         _host.value = found.host
@@ -99,21 +142,21 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             _messages.tryEmit("Esse IP não parece certo. Exemplo: 192.168.0.25")
             return
         }
-        choose(FoundTv(clean, store.name(clean) ?: "TV LG"))
+        choose(FoundTv(clean, store.name(clean) ?: _brand.value.defaultName))
     }
 
     fun reconnect() {
         val target = _host.value ?: return
         when (tv.state.value) {
-            TvState.Connected, TvState.Connecting, TvState.Pairing -> Unit
+            TvState.Connected, TvState.Connecting, TvState.Pairing, is TvState.AwaitingCode -> Unit
             else -> tv.connect(target)
         }
     }
 
     fun changeTv() {
         tv.close()
-        store.setLastHost(null)
         _host.value = null
+        _found.value = emptyList()
         search()
     }
 
@@ -130,6 +173,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun wake() {
         val target = _host.value ?: return
+        if (_brand.value == Brand.Google) {
+            google.wake(target)
+            _messages.tryEmit("Tentando ligar a TV pela rede. Se ela estiver em espera, liga em alguns segundos")
+            return
+        }
         val macs = store.macs(target)
         if (macs.isEmpty()) {
             _messages.tryEmit("Conecte uma vez com a TV ligada para o app aprender a ligá-la")
@@ -163,6 +211,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
-        tv.close()
+        lg.close()
+        google.close()
     }
 }

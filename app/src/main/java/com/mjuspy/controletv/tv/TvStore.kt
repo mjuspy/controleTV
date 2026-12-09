@@ -6,10 +6,26 @@ import androidx.core.content.edit
 class TvStore(context: Context) {
     private val prefs = context.getSharedPreferences("tv", Context.MODE_PRIVATE)
 
-    fun lastHost(): String? = prefs.getString("host", null)
+    fun brand(): Brand = prefs.getString("brand", null)?.let { saved -> Brand.entries.firstOrNull { it.name == saved } } ?: Brand.Lg
 
-    fun setLastHost(host: String?) = prefs.edit {
-        if (host == null) remove("host") else putString("host", host)
+    fun setBrand(brand: Brand) = prefs.edit { putString("brand", brand.name) }
+
+    fun lastHost(brand: Brand): String? = prefs.getString(hostKey(brand), null)
+
+    fun setLastHost(brand: Brand, host: String?) = prefs.edit {
+        if (host == null) remove(hostKey(brand)) else putString(hostKey(brand), host)
+    }
+
+    private fun hostKey(brand: Brand) = if (brand == Brand.Lg) "host" else "host_google"
+
+    fun googleIdentity(): String? = prefs.getString("google_identity", null)
+
+    fun saveGoogleIdentity(value: String) = prefs.edit { putString("google_identity", value) }
+
+    fun googlePaired(host: String): Boolean = prefs.getBoolean("paired_$host", false)
+
+    fun setGooglePaired(host: String, paired: Boolean) = prefs.edit {
+        if (paired) putBoolean("paired_$host", true) else remove("paired_$host")
     }
 
     fun name(host: String): String? = prefs.getString("name_$host", null)
@@ -31,7 +47,9 @@ class TvStore(context: Context) {
         val key = clientKey(from)
         val macs = macs(from)
         val name = name(from)
+        val paired = googlePaired(from)
         prefs.edit {
+            if (paired) putBoolean("paired_$to", true)
             if (key != null) putString("key_$to", key)
             if (macs.isNotEmpty()) putString("mac_$to", macs.joinToString(","))
             if (name != null) putString("name_$to", name)

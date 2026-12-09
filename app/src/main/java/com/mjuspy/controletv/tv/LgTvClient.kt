@@ -22,36 +22,24 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-sealed interface TvState {
-    data object Idle : TvState
-    data object Connecting : TvState
-    data object Pairing : TvState
-    data object Connected : TvState
-    data class Offline(val reason: String) : TvState
-}
-
-data class Volume(val level: Int, val muted: Boolean)
-
-data class TvApp(val id: String, val title: String, val icon: String?)
-
-data class TvInput(val id: String, val label: String)
-
 class LgTvClient(
     private val store: TvStore,
     private val scope: CoroutineScope,
     private val pairingPayload: String,
-) {
+) : TvRemote {
+    override val brand: Brand = Brand.Lg
+
     private val _state = MutableStateFlow<TvState>(TvState.Idle)
-    val state: StateFlow<TvState> = _state.asStateFlow()
+    override val state: StateFlow<TvState> = _state.asStateFlow()
 
     private val _volume = MutableStateFlow<Volume?>(null)
-    val volume: StateFlow<Volume?> = _volume.asStateFlow()
+    override val volume: StateFlow<Volume?> = _volume.asStateFlow()
 
     private val _apps = MutableStateFlow<List<TvApp>>(emptyList())
-    val apps: StateFlow<List<TvApp>> = _apps.asStateFlow()
+    override val apps: StateFlow<List<TvApp>> = _apps.asStateFlow()
 
     private val _inputs = MutableStateFlow<List<TvInput>>(emptyList())
-    val inputs: StateFlow<List<TvInput>> = _inputs.asStateFlow()
+    override val inputs: StateFlow<List<TvInput>> = _inputs.asStateFlow()
 
     @Volatile private var socket: WebSocket? = null
     @Volatile private var pointer: WebSocket? = null
@@ -65,10 +53,10 @@ class LgTvClient(
     private var setupJob: Job? = null
     private var reconnectJob: Job? = null
     @Volatile private var currentHost: String? = null
-    val turnedOff: Boolean get() = turningOff
+    override val turnedOff: Boolean get() = turningOff
     @Volatile private var attempts = 0
 
-    fun connect(host: String) {
+    override fun connect(host: String) {
         close()
         currentHost = host
         turningOff = false
@@ -97,7 +85,7 @@ class LgTvClient(
         }
     }
 
-    fun close() {
+    override fun close() {
         currentHost = null
         reconnectJob?.cancel()
         setupJob?.cancel()
@@ -309,7 +297,9 @@ class LgTvClient(
         }
     }
 
-    fun button(name: String) = pointerSend("button", "name" to name)
+    override fun settings() = button("MENU")
+
+    override fun button(name: String) = pointerSend("button", "name" to name)
 
     fun move(dx: Int, dy: Int) = pointerSend("move", "dx" to dx, "dy" to dy, "down" to 0)
 
@@ -317,46 +307,46 @@ class LgTvClient(
 
     fun scroll(dx: Int, dy: Int) = pointerSend("scroll", "dx" to dx, "dy" to dy)
 
-    fun volumeUp() = fire("ssap://audio/volumeUp")
+    override fun volumeUp() = fire("ssap://audio/volumeUp")
 
-    fun volumeDown() = fire("ssap://audio/volumeDown")
+    override fun volumeDown() = fire("ssap://audio/volumeDown")
 
-    fun toggleMute() = fire("ssap://audio/setMute", JSONObject().put("mute", !(_volume.value?.muted ?: false)))
+    override fun toggleMute() = fire("ssap://audio/setMute", JSONObject().put("mute", !(_volume.value?.muted ?: false)))
 
-    fun channelUp() = fire("ssap://tv/channelUp")
+    override fun channelUp() = fire("ssap://tv/channelUp")
 
-    fun channelDown() = fire("ssap://tv/channelDown")
+    override fun channelDown() = fire("ssap://tv/channelDown")
 
-    fun play() = fire("ssap://media.controls/play")
+    override fun play() = fire("ssap://media.controls/play")
 
-    fun pause() = fire("ssap://media.controls/pause")
+    override fun pause() = fire("ssap://media.controls/pause")
 
-    fun stop() = fire("ssap://media.controls/stop")
+    override fun stop() = fire("ssap://media.controls/stop")
 
-    fun rewind() = fire("ssap://media.controls/rewind")
+    override fun rewind() = fire("ssap://media.controls/rewind")
 
-    fun fastForward() = fire("ssap://media.controls/fastForward")
+    override fun fastForward() = fire("ssap://media.controls/fastForward")
 
-    fun launch(appId: String) = fire("ssap://system.launcher/launch", JSONObject().put("id", appId))
+    override fun launch(appId: String) = fire("ssap://system.launcher/launch", JSONObject().put("id", appId))
 
-    fun switchInput(inputId: String) = fire("ssap://tv/switchInput", JSONObject().put("inputId", inputId))
+    override fun switchInput(inputId: String) = fire("ssap://tv/switchInput", JSONObject().put("inputId", inputId))
 
-    fun typeText(text: String, pressEnter: Boolean) {
+    override fun typeText(text: String, pressEnter: Boolean) {
         scope.launch {
             request("ssap://com.webos.service.ime/insertText", JSONObject().put("text", text).put("replace", 0))
             if (pressEnter) request("ssap://com.webos.service.ime/sendEnterKey")
         }
     }
 
-    fun deleteCharacters(count: Int) =
+    override fun deleteCharacters(count: Int) =
         fire("ssap://com.webos.service.ime/deleteCharacters", JSONObject().put("count", count))
 
-    fun turnOff() {
+    override fun turnOff() {
         turningOff = true
         fire("ssap://system/turnOff")
     }
 
-    suspend fun refreshApps() {
+    override suspend fun refreshApps() {
         val list = request("ssap://com.webos.applicationManager/listLaunchPoints")
             ?.optJSONObject("payload")
             ?.optJSONArray("launchPoints") ?: return
@@ -368,7 +358,7 @@ class LgTvClient(
             .sortedBy { it.title.lowercase() }
     }
 
-    suspend fun refreshInputs() {
+    override suspend fun refreshInputs() {
         val list = request("ssap://tv/getExternalInputList")
             ?.optJSONObject("payload")
             ?.optJSONArray("devices") ?: return

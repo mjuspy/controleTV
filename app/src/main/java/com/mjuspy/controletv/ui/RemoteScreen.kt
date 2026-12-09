@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -75,7 +76,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,7 +89,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.mjuspy.controletv.RemoteViewModel
+import com.mjuspy.controletv.tv.Brand
 import com.mjuspy.controletv.tv.LgTvClient
+import com.mjuspy.controletv.tv.TvRemote
 import com.mjuspy.controletv.tv.TvState
 import kotlin.math.abs
 
@@ -102,6 +110,9 @@ fun RemoteScreen(vm: RemoteViewModel) {
     var panel by rememberSaveable { mutableStateOf(Panel.Remote) }
     var typing by rememberSaveable { mutableStateOf(false) }
     val connected = state == TvState.Connected
+    val tv = vm.tv
+    val panels = Panel.entries.filter { it != Panel.Touchpad || tv.brand == Brand.Lg }
+    val shown = if (panel in panels) panel else Panel.Remote
 
     Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
         Header(
@@ -112,7 +123,13 @@ fun RemoteScreen(vm: RemoteViewModel) {
             onChangeTv = vm::changeTv,
         )
 
-        StatusBanner(state = state, waking = waking, onWake = vm::wake, onRetry = vm::reconnect)
+        StatusBanner(
+            state = state,
+            waking = waking,
+            onWake = vm::wake,
+            onRetry = vm::reconnect,
+            onCode = vm::submitCode,
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
@@ -132,12 +149,12 @@ fun RemoteScreen(vm: RemoteViewModel) {
             Spacer(Modifier.weight(1f))
             Group(enabled = connected) {
                 RemoteKey("Entradas", { panel = Panel.Apps }, icon = Icons.Filled.Input, shape = CircleShape, modifier = Modifier.size(52.dp))
-                RemoteKey("Início", { vm.tv.button("HOME") }, icon = Icons.Filled.Home, shape = CircleShape, modifier = Modifier.size(52.dp))
-                RemoteKey("Configurações", { vm.tv.button("MENU") }, icon = Icons.Filled.Settings, shape = CircleShape, modifier = Modifier.size(52.dp))
+                RemoteKey("Início", { tv.button("HOME") }, icon = Icons.Filled.Home, shape = CircleShape, modifier = Modifier.size(52.dp))
+                RemoteKey("Configurações", { tv.settings() }, icon = Icons.Filled.Settings, shape = CircleShape, modifier = Modifier.size(52.dp))
             }
         }
 
-        PanelTabs(selected = panel, onSelect = { panel = it })
+        PanelTabs(panels = panels, selected = shown, onSelect = { panel = it })
 
         Box(
             Modifier
@@ -146,11 +163,11 @@ fun RemoteScreen(vm: RemoteViewModel) {
                 .padding(top = 14.dp)
                 .alpha(if (connected) 1f else 0.45f),
         ) {
-            when (panel) {
-                Panel.Remote -> RemotePanel(vm.tv)
-                Panel.Touchpad -> TouchpadPanel(vm.tv)
+            when (shown) {
+                Panel.Remote -> RemotePanel(tv)
+                Panel.Touchpad -> (tv as? LgTvClient)?.let { TouchpadPanel(it) }
                 Panel.Apps -> AppsPanel(vm)
-                Panel.Numbers -> NumbersPanel(vm.tv)
+                Panel.Numbers -> NumbersPanel(tv)
             }
         }
     }
@@ -159,10 +176,10 @@ fun RemoteScreen(vm: RemoteViewModel) {
         TypeDialog(
             onDismiss = { typing = false },
             onSend = { text, enter ->
-                vm.tv.typeText(text, enter)
+                tv.typeText(text, enter)
                 typing = false
             },
-            onBackspace = { vm.tv.deleteCharacters(1) },
+            onBackspace = { tv.deleteCharacters(1) },
         )
     }
 }
@@ -188,6 +205,7 @@ private fun Header(
         state == TvState.Connected -> "Conectada" to Palette.online
         state == TvState.Connecting -> "Conectando…" to Palette.waiting
         state == TvState.Pairing -> "Aceite na TV" to Palette.waiting
+        state is TvState.AwaitingCode -> "Digite o código" to Palette.waiting
         else -> "Desconectada" to Palette.muted
     }
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -215,7 +233,17 @@ private fun Header(
 }
 
 @Composable
-private fun StatusBanner(state: TvState, waking: Boolean, onWake: () -> Unit, onRetry: () -> Unit) {
+private fun StatusBanner(
+    state: TvState,
+    waking: Boolean,
+    onWake: () -> Unit,
+    onRetry: () -> Unit,
+    onCode: (String) -> Unit,
+) {
+    if (state is TvState.AwaitingCode) {
+        CodeEntry(error = state.error, onCode = onCode)
+        return
+    }
     val message = when {
         waking -> "Mandando o sinal para ligar. A TV costuma levar uns 10 segundos."
         state == TvState.Pairing -> "Apareceu um pedido na tela da TV. Aceite com o controle de verdade, só precisa fazer isso uma vez."
@@ -250,7 +278,45 @@ private fun StatusBanner(state: TvState, waking: Boolean, onWake: () -> Unit, on
 }
 
 @Composable
-private fun PanelTabs(selected: Panel, onSelect: (Panel) -> Unit) {
+private fun CodeEntry(error: String?, onCode: (String) -> Unit) {
+    var code by rememberSaveable { mutableStateOf("") }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Palette.surface)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            "Apareceu um código de 6 letras e números na tela da TV. Digite ele aqui, só precisa fazer isso uma vez.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        if (error != null) {
+            Text(error, color = Palette.power, style = MaterialTheme.typography.bodySmall)
+        }
+        OutlinedTextField(
+            value = code,
+            onValueChange = { input -> code = input.uppercase().filter { it in '0'..'9' || it in 'A'..'F' }.take(6) },
+            label = { Text("Código da TV") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Characters,
+                keyboardType = KeyboardType.Ascii,
+                imeAction = ImeAction.Done,
+            ),
+            keyboardActions = KeyboardActions(onDone = { if (code.length == 6) onCode(code) }),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(onClick = { onCode(code) }, enabled = code.length == 6, modifier = Modifier.fillMaxWidth()) {
+            Text("Parear")
+        }
+    }
+}
+
+@Composable
+private fun PanelTabs(panels: List<Panel>, selected: Panel, onSelect: (Panel) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -258,7 +324,7 @@ private fun PanelTabs(selected: Panel, onSelect: (Panel) -> Unit) {
             .background(Palette.surface)
             .padding(4.dp),
     ) {
-        Panel.entries.forEach { item ->
+        panels.forEach { item ->
             val active = item == selected
             Row(
                 Modifier
@@ -286,7 +352,7 @@ private fun PanelTabs(selected: Panel, onSelect: (Panel) -> Unit) {
 }
 
 @Composable
-private fun RemotePanel(tv: LgTvClient) {
+private fun RemotePanel(tv: TvRemote) {
     val volume by tv.volume.collectAsStateWithLifecycle()
     val muted = volume?.muted == true
 
@@ -299,7 +365,11 @@ private fun RemotePanel(tv: LgTvClient) {
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             RemoteKey("Voltar", { tv.button("BACK") }, icon = Icons.Filled.ArrowBack, modifier = Modifier.size(width = 110.dp, height = 52.dp))
-            RemoteKey("Sair", { tv.button("EXIT") }, icon = Icons.Filled.Close, modifier = Modifier.size(width = 110.dp, height = 52.dp))
+            if (tv.brand == Brand.Lg) {
+                RemoteKey("Sair", { tv.button("EXIT") }, icon = Icons.Filled.Close, modifier = Modifier.size(width = 110.dp, height = 52.dp))
+            } else {
+                RemoteKey("Menu", { tv.button("MENU") }, icon = Icons.Filled.Menu, modifier = Modifier.size(width = 110.dp, height = 52.dp))
+            }
         }
 
         Row(
@@ -357,7 +427,7 @@ private fun RemotePanel(tv: LgTvClient) {
 }
 
 @Composable
-private fun DPad(tv: LgTvClient) {
+private fun DPad(tv: TvRemote) {
     Box(
         Modifier
             .padding(top = 4.dp)
@@ -478,7 +548,9 @@ private fun AppsPanel(vm: RemoteViewModel) {
                 Tile(title = input.label, icon = null, fallback = Icons.Filled.Input) { vm.tv.switchInput(input.id) }
             }
         }
-        item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("Apps") }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            SectionTitle(if (vm.tv.brand == Brand.Google) "Apps (atalhos)" else "Apps")
+        }
         if (apps.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Text("Os apps da TV aparecem aqui quando ela estiver conectada.", color = Palette.muted)
@@ -556,7 +628,7 @@ private val tileColors = listOf(
 private fun tileColor(title: String): Color = tileColors[abs(title.hashCode()) % tileColors.size]
 
 @Composable
-private fun NumbersPanel(tv: LgTvClient) {
+private fun NumbersPanel(tv: TvRemote) {
     val rows = listOf(
         listOf("1", "2", "3"),
         listOf("4", "5", "6"),
@@ -610,7 +682,9 @@ private fun NumbersPanel(tv: LgTvClient) {
         Row(Modifier.padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             RemoteKey("Informações", { tv.button("INFO") }, Modifier.weight(1f).height(50.dp), text = "Info")
             RemoteKey("Guia", { tv.button("GUIDE") }, Modifier.weight(1f).height(50.dp), text = "Guia")
-            RemoteKey("Menu rápido", { tv.button("QMENU") }, Modifier.weight(1f).height(50.dp), text = "Menu")
+            if (tv.brand == Brand.Lg) {
+                RemoteKey("Menu rápido", { tv.button("QMENU") }, Modifier.weight(1f).height(50.dp), text = "Menu")
+            }
         }
     }
 }

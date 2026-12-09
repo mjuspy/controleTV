@@ -1,6 +1,6 @@
 # Controle TV
 
-App Android em Kotlin (Jetpack Compose) para controlar TVs LG com webOS pela rede Wi-Fi.
+App Android em Kotlin (Jetpack Compose) para controlar TVs LG com webOS e TVs com Google TV / Android TV pela rede Wi-Fi.
 
 ## O que ele faz
 
@@ -15,6 +15,12 @@ App Android em Kotlin (Jetpack Compose) para controlar TVs LG com webOS pela red
 - Lista de apps da TV (YouTube, Netflix...) e das entradas (HDMI etc.)
 - Teclado numérico, botões coloridos, Info, Guia e menu rápido
 - Digitar texto na TV pelo teclado do celular
+
+## LG ou Google TV
+
+Na tela "Encontrar a TV" tem duas opções no topo: **LG webOS** e **Google TV**. O app lembra a última TV de cada tipo, então dá para alternar entre as duas.
+
+Na Google TV o pareamento é por código: na primeira conexão aparece um código de 6 letras e números na tela da TV, que se digita no app. Não tem touchpad (a Google TV não aceita cursor), os apps são atalhos fixos e a troca de entrada usa as teclas de HDMI.
 
 ## Como gerar o APK
 
